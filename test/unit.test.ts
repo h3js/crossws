@@ -4,6 +4,8 @@ import { getRandomPort } from "get-port-please";
 import { test, expect, vi } from "vitest";
 import WebSocket from "ws";
 import { serve } from "../src/server/node.ts";
+import { AdapterHookable } from "../src/hooks.ts";
+import { StubRequest } from "../src/_request.ts";
 import { toBufferLike } from "../src/utils.ts";
 import type { ServerRequest } from "srvx";
 
@@ -164,4 +166,33 @@ test("upgrade request uses the server's trustProxy and waitUntil", async () => {
   expect(request?.ip).toBe("203.0.113.7");
   expect(request?.waitUntil).toBe(server.waitUntil);
   await server.close(true);
+});
+
+test("AdapterHookable.upgrade handles path-only and malformed request URLs", async () => {
+  const upgrade = vi.fn(() => new Response("denied", { status: 403 }));
+  const hooks = new AdapterHookable({ hooks: { upgrade } });
+
+  const pathResult = await hooks.upgrade(new StubRequest("/_telefunc?x=1") as unknown as Request);
+  expect(upgrade).toHaveBeenCalledTimes(1);
+  expect(pathResult.namespace).toBe("/_telefunc");
+  expect(pathResult.endResponse?.status).toBe(403);
+  expect(await pathResult.endResponse?.text()).toBe("denied");
+
+  const overrideHooks = new AdapterHookable({
+    hooks: {
+      upgrade: () => ({ namespace: "/custom-ns" }),
+    },
+  });
+  const malformedResult = await overrideHooks.upgrade({
+    url: "http://bad host/_telefunc",
+    headers: new Headers(),
+  } as unknown as Request);
+  expect(malformedResult.namespace).toBe("/custom-ns");
+
+  const fallbackHooks = new AdapterHookable({ hooks: { upgrade: () => {} } });
+  const fallbackResult = await fallbackHooks.upgrade({
+    url: "http://bad host/_telefunc",
+    headers: new Headers(),
+  } as unknown as Request);
+  expect(fallbackResult.namespace).toBe("/");
 });
