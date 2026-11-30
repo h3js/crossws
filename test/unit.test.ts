@@ -178,6 +178,11 @@ test("AdapterHookable.upgrade handles path-only and malformed request URLs", asy
   expect(pathResult.endResponse?.status).toBe(403);
   expect(await pathResult.endResponse?.text()).toBe("denied");
 
+  const doubleSlashResult = await hooks.upgrade(
+    new StubRequest("//room/socket?x=1#frag") as unknown as Request,
+  );
+  expect(doubleSlashResult.namespace).toBe("//room/socket");
+
   const overrideHooks = new AdapterHookable({
     hooks: {
       upgrade: () => ({ namespace: "/custom-ns" }),

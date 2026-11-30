@@ -224,6 +224,10 @@ function _parsePathname(url: string | undefined): string {
   if (!url) {
     return "/";
   }
+  if (url.startsWith("//")) {
+    const queryOrHash = url.search(/[?#]/);
+    return queryOrHash === -1 ? url : url.slice(0, queryOrHash);
+  }
   try {
     return new URL(url, "http://localhost").pathname;
   } catch {
