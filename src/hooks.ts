@@ -98,7 +98,7 @@ export class AdapterHookable {
     handled?: boolean;
     perMessageDeflate?: boolean | PerMessageDeflateOptions;
   }> {
-    let namespace = this.options.getNamespace?.(request) ?? new URL(request.url).pathname;
+    let namespace = this.options.getNamespace?.(request) ?? _parsePathname(request.url);
 
     const context = request.context || {};
 
@@ -216,6 +216,23 @@ function _parseProtocols(header: string | null | undefined): Set<string> {
     }
   }
   return protocols;
+}
+
+// Resolve pathname for full URLs, path-only URLs (e.g. Bun with invalid Host),
+// or malformed request URLs without throwing before the upgrade hook runs.
+function _parsePathname(url: string | undefined): string {
+  if (!url) {
+    return "/";
+  }
+  if (url.startsWith("//")) {
+    const queryOrHash = url.search(/[?#]/);
+    return queryOrHash === -1 ? url : url.slice(0, queryOrHash);
+  }
+  try {
+    return new URL(url, "http://localhost").pathname;
+  } catch {
+    return "/";
+  }
 }
 
 // --- request-attached hooks ---
