@@ -60,6 +60,10 @@ export class $DurableObject extends DurableObject {
   webSocketClose(client, code, reason, wasClean) {
     return ws.handleDurableClose(this, client, code, reason, wasClean);
   }
+
+  webSocketError(client, error) {
+    return ws.handleDurableError(this, client, error);
+  }
 }
 ```
 

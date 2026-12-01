@@ -53,4 +53,8 @@ export class $DurableObject extends DurableObject {
   ): Promise<void> {
     return ws.handleDurableClose(this, client, code, reason, wasClean);
   }
+
+  override async webSocketError(client: WebSocket, error: unknown): Promise<void> {
+    return ws.handleDurableError(this, client, error);
+  }
 }
