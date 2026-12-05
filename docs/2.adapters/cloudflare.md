@@ -90,6 +90,36 @@ See [`test/fixture/cloudflare-durable.ts`](https://github.com/h3js/crossws/blob/
 - `resolveDurableStub`: Custom function that resolves Durable Object binding to handle the WebSocket upgrade. This option will override `bindingName` and `instanceName`.
 - `sync`: Optional [sync backplane](/guide/sync) to relay [pub/sub](/guide/pubsub) across instances (see below).
 - `onError`: Observe sync backplane failures. See [delivery semantics](/guide/sync#delivery-semantics).
+- `persistContext`: Select `peer.context` fields to restore after hibernation (see below).
+
+### Context after hibernation
+
+A Durable Object can hibernate while its WebSockets stay open. When it wakes, crossws rebuilds each peer, and `peer.context` starts empty by default. To keep some fields, return them from `persistContext`:
+
+```js
+const ws = crossws({
+  hooks: {
+    async upgrade(request) {
+      const session = await getSession(request);
+      return {
+        context: { session, userId: session.userId, workspaceId: session.workspaceId },
+      };
+    },
+    async message(peer, message) {
+      // After a wake-up, `peer.context` holds only `userId` and `workspaceId`.
+      const { userId, workspaceId } = peer.context;
+      if (!(await canAccessWorkspace(userId, workspaceId))) {
+        peer.close(4401, "Unauthorized");
+      }
+    },
+  },
+  persistContext: ({ userId, workspaceId }) => ({ userId, workspaceId }),
+});
+```
+
+crossws calls `persistContext` once after a successful `upgrade` hook and stores a copy of the result in the WebSocket [attachment](https://developers.cloudflare.com/durable-objects/api/websockets/#websocketserializeattachment). Return `null` or `undefined` to persist nothing for a connection. Later writes to `peer.context` are not persisted. The value must be structured-cloneable and fit in the 16 KiB attachment limit together with crossws's own state. Otherwise the upgrade throws before the WebSocket is accepted. Keep secrets such as tokens out of it.
+
+Restored values were captured when the connection opened. Re-check anything that can expire, such as authorization, before you act on them.
 
 ### Sync across instances
 

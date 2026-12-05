@@ -97,9 +97,21 @@ const cloudflareAdapter: Adapter<CloudflareDurableAdapter, CloudflareOptions> = 
       // placeholder
     },
     handleDurableUpgrade: async (obj, request) => {
-      const { upgradeHeaders, endResponse, namespace } = await hooks.upgrade(request as Request);
+      const { upgradeHeaders, endResponse, context, namespace } = await hooks.upgrade(
+        request as Request,
+      );
       if (endResponse) {
         return endResponse;
+      }
+
+      const persistedContext = opts.persistContext?.(context) ?? undefined;
+      if (
+        persistedContext !== undefined &&
+        (typeof persistedContext !== "object" || Array.isArray(persistedContext))
+      ) {
+        throw new TypeError(
+          "[crossws] `persistContext` must return an object, null, or undefined.",
+        );
       }
 
       const peers = getPeers(globalPeers, namespace);
@@ -113,6 +125,8 @@ const cloudflareAdapter: Adapter<CloudflareDurableAdapter, CloudflareOptions> = 
         request,
         namespace,
         baseUtils.sync,
+        context,
+        persistedContext,
       );
       peers.add(peer);
       (obj as DurableObjectPub).ctx.acceptWebSocket(server);
@@ -178,6 +192,7 @@ class CloudflareDurablePeer extends Peer<{
   durable: DurableObjectPub;
   namespace: string;
   sync?: SyncDriver;
+  context?: PeerContext;
 }> {
   override get peers() {
     return new Set(
@@ -238,18 +253,26 @@ class CloudflareDurablePeer extends Peer<{
     request?: Request | CF.Request,
     namespace?: string,
     sync?: SyncDriver,
+    context?: PeerContext,
+    persistedContext?: PeerContext,
   ): CloudflareDurablePeer {
     let peer = ws._crosswsPeer;
     if (peer) {
       return peer;
     }
     const state = (ws.deserializeAttachment() || {}) as AttachedState;
+    if (persistedContext) {
+      // Snapshot now so later changes to the returned object are not persisted.
+      state.c = structuredClone(persistedContext);
+    }
     peer = ws._crosswsPeer = new CloudflareDurablePeer({
       ws: ws as CF.WebSocket,
       request: (request as Request | undefined) || new StubRequest(state.u || ""),
       namespace: namespace || state.n || "" /* later throws error if empty */,
       durable: durable as DurableObjectPub,
       sync,
+      // A rebuilt peer gets its own copy so in-memory writes don't leak into the attachment.
+      context: context ?? (state.c ? structuredClone(state.c) : undefined),
     });
     if (state.i) {
       peer._id = state.i;
@@ -322,7 +345,7 @@ type AugmentedWebSocket = CF.WebSocket & {
   _crosswsState?: AttachedState;
 };
 
-/** Max serialized limit: 2048 bytes (512..2048 characters) */
+/** Max serialized size: 16 KiB */
 type AttachedState = {
   /** Subscribed topics */
   t?: Set<string>;
@@ -332,6 +355,8 @@ type AttachedState = {
   u?: string;
   /** Connection namespace */
   n?: string;
+  /** Peer context selected by `persistContext` */
+  c?: PeerContext;
 };
 
 export interface CloudflareDurableAdapter extends AdapterInstance {
