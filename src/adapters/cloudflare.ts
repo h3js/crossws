@@ -97,7 +97,9 @@ const cloudflareAdapter: Adapter<CloudflareDurableAdapter, CloudflareOptions> = 
       // placeholder
     },
     handleDurableUpgrade: async (obj, request) => {
-      const { upgradeHeaders, endResponse, namespace } = await hooks.upgrade(request as Request);
+      const { upgradeHeaders, endResponse, context, namespace } = await hooks.upgrade(
+        request as Request,
+      );
       if (endResponse) {
         return endResponse;
       }
@@ -113,6 +115,7 @@ const cloudflareAdapter: Adapter<CloudflareDurableAdapter, CloudflareOptions> = 
         request,
         namespace,
         baseUtils.sync,
+        context,
       );
       peers.add(peer);
       (obj as DurableObjectPub).ctx.acceptWebSocket(server);
@@ -178,6 +181,7 @@ class CloudflareDurablePeer extends Peer<{
   durable: DurableObjectPub;
   namespace: string;
   sync?: SyncDriver;
+  context?: PeerContext;
 }> {
   override get peers() {
     return new Set(
@@ -238,6 +242,7 @@ class CloudflareDurablePeer extends Peer<{
     request?: Request | CF.Request,
     namespace?: string,
     sync?: SyncDriver,
+    context?: PeerContext,
   ): CloudflareDurablePeer {
     let peer = ws._crosswsPeer;
     if (peer) {
@@ -250,6 +255,7 @@ class CloudflareDurablePeer extends Peer<{
       namespace: namespace || state.n || "" /* later throws error if empty */,
       durable: durable as DurableObjectPub,
       sync,
+      context,
     });
     if (state.i) {
       peer._id = state.i;

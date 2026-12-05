@@ -141,9 +141,7 @@ export function wsTests(getURL: () => string, opts: WSTestOpts): void {
     }
 
     // Context
-    if (opts.adapter !== "cloudflare-durable") {
-      expect(context.test).toBe("1");
-    }
+    expect(context.test).toBe("1");
   });
 
   test("peer.bufferedAmount", async () => {
