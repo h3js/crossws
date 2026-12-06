@@ -1,7 +1,7 @@
 import type { AdapterOptions, AdapterInstance, Adapter } from "../adapter.ts";
 import { toBufferLike } from "../utils.ts";
 import { adapterUtils, getPeers, DEFAULT_IDLE_TIMEOUT } from "../adapter.ts";
-import { AdapterHookable, type PerMessageDeflateOptions } from "../hooks.ts";
+import { AdapterHookable, type Hooks, type PerMessageDeflateOptions } from "../hooks.ts";
 import { Message } from "../message.ts";
 import { WSError } from "../error.ts";
 import { Peer, type PeerContext } from "../peer.ts";
@@ -136,16 +136,15 @@ export const _nodeAdapter: Adapter<NodeAdapter, NodeOptions> = (options = {}) =>
       ws.on("ping", markAlive);
       ws.on("message", markAlive);
     }
-    hooks.callHook("open", peer); // ws is already open
     ws.on("message", (rawData: NodeBuffer | ArrayBuffer | NodeBuffer[], isBinary: boolean) => {
       const buff = Array.isArray(rawData) ? Buffer.concat(rawData) : rawData;
       const data = !isBinary && !(buff instanceof ArrayBuffer) ? buff.toString("utf8") : buff;
-      hooks.callHook("message", peer, new Message(data, peer));
+      dispatchHook(hooks, "message", peer, new Message(data, peer));
     });
     // `ws` auto-replies to an inbound ping with a pong per the spec; these
     // hooks only observe the control frames, they don't need to answer them.
     ws.on("ping", (data: NodeBuffer) => {
-      hooks.callHook("ping", peer, data);
+      dispatchHook(hooks, "ping", peer, data);
     });
     ws.on("pong", (data: NodeBuffer) => {
       // Skip our own liveness probe's echoed pong (see the idle sweep); it is
@@ -154,11 +153,11 @@ export const _nodeAdapter: Adapter<NodeAdapter, NodeOptions> = (options = {}) =>
       if (data.equals(HEARTBEAT_PING)) {
         return;
       }
-      hooks.callHook("pong", peer, data);
+      dispatchHook(hooks, "pong", peer, data);
     });
     ws.on("error", (error: Error) => {
       peers.delete(peer);
-      hooks.callHook("error", peer, new WSError(error));
+      dispatchHook(hooks, "error", peer, new WSError(error));
     });
     // `ws` has no drain event of its own; the underlying TCP socket emits
     // `drain` after a backpressured write flushes. Note this tracks the OS
@@ -166,17 +165,20 @@ export const _nodeAdapter: Adapter<NodeAdapter, NodeOptions> = (options = {}) =>
     // latter also includes ws's internal sender queue) — treat it as a resume
     // nudge, not an exact "bufferedAmount reached 0" signal.
     const socket = (ws as WebSocketT & { _socket?: Duplex })._socket;
-    const onDrain = () => hooks.callHook("drain", peer);
+    const onDrain = () => dispatchHook(hooks, "drain", peer);
     socket?.on("drain", onDrain);
     ws.on("close", (code: number, reason: Buffer) => {
       peers.delete(peer);
       liveSockets.delete(ws as HeartbeatWS);
       socket?.off("drain", onDrain);
-      hooks.callHook("close", peer, {
+      dispatchHook(hooks, "close", peer, {
         code,
         reason: reason?.toString(),
       });
     });
+    // Dispatch `open` after registering all socket listeners so a throw (or an
+    // immediate `peer.close()`) never skips `error`/`close` teardown.
+    dispatchHook(hooks, "open", peer); // ws is already open
   });
 
   // Single shared idle sweep for all peers rather than a timer per connection.
@@ -396,8 +398,59 @@ class NodePeer extends Peer<{
     try {
       this._internal.ws.ping(data);
     } catch (error) {
-      this._internal.hooks.callHook("error", this, new WSError(error));
+      dispatchHook(this._internal.hooks, "error", this, toWSError(error));
     }
+  }
+}
+
+function toWSError(error: unknown): WSError {
+  if (error instanceof WSError) {
+    return error;
+  }
+  let message: string;
+  try {
+    message = String(error);
+  } catch {
+    message = "Unknown error";
+  }
+  return new WSError(message, { cause: error });
+}
+
+function logErrorHookFailure(error: unknown): void {
+  console.error("[crossws] [node] `error` hook failed:", error);
+}
+
+// Fire-and-forget peer hook dispatch: forwards sync throws and rejected
+// promises/thenables to `error` without altering `AdapterHookable.callHook`
+// semantics for callers that await or catch it directly (such as `upgrade`).
+function dispatchHook<N extends keyof Hooks>(
+  hooks: AdapterHookable,
+  name: N,
+  peer: Peer,
+  arg?: Parameters<Hooks[N]>[1],
+): void {
+  const onError = (error: unknown) => {
+    if (name === "error") {
+      logErrorHookFailure(error);
+      return;
+    }
+    const wsError = toWSError(error);
+    try {
+      const res = hooks.callHook("error", peer, wsError);
+      if (typeof (res as PromiseLike<unknown> | undefined)?.then === "function") {
+        Promise.resolve(res).catch(logErrorHookFailure);
+      }
+    } catch (errHookError) {
+      logErrorHookFailure(errHookError);
+    }
+  };
+  try {
+    const res = hooks.callHook(name, peer as any, arg as any);
+    if (typeof (res as PromiseLike<unknown> | undefined)?.then === "function") {
+      Promise.resolve(res).catch(onError);
+    }
+  } catch (error) {
+    onError(error);
   }
 }
 

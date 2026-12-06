@@ -860,3 +860,233 @@ describe("node (per-connection perMessageDeflate)", () => {
     srv.close();
   });
 });
+
+describe("node (hook error handling #228)", () => {
+  test("routes sync throw and async rejection in open/message/close hooks to error hook without crashing", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (error: unknown) => unhandled.push(error);
+    process.on("uncaughtException", onUnhandled);
+    process.on("unhandledRejection", onUnhandled);
+
+    const errors: unknown[] = [];
+    let closedCount = 0;
+    const adapter = nodeAdapter({
+      hooks: defineHooks({
+        open(peer) {
+          if (new URL(peer.request!.url).search === "?sync-open") {
+            throw new Error("sync-open-boom");
+          }
+          if (new URL(peer.request!.url).search === "?async-open") {
+            return Promise.reject(new Error("async-open-boom"));
+          }
+        },
+        message(_peer, message) {
+          if (message.text() === "sync-msg") {
+            throw new Error("sync-msg-boom");
+          }
+          if (message.text() === "async-msg") {
+            return Promise.reject(new Error("async-msg-boom"));
+          }
+        },
+        close() {
+          closedCount++;
+          throw new Error("sync-close-boom");
+        },
+        error(_peer, error) {
+          errors.push(error);
+        },
+      }),
+    });
+
+    const srv = createServer((_req, res) => res.end("ok"));
+    srv.on("upgrade", adapter.handleUpgrade);
+    const port = await getRandomPort("localhost");
+    await new Promise<void>((resolve) => srv.listen(port, resolve));
+
+    try {
+      // 1. Synchronous throw in `open`
+      const c1 = new WebSocket(`ws://localhost:${port}/?sync-open`);
+      await new Promise((resolve) => c1.on("open", resolve));
+      c1.close();
+      await new Promise((resolve) => c1.on("close", resolve));
+
+      // 2. Async rejection in `open` + sync/async message failures
+      const c2 = new WebSocket(`ws://localhost:${port}/?async-open`);
+      await new Promise((resolve) => c2.on("open", resolve));
+      c2.send("sync-msg");
+      c2.send("async-msg");
+      await vi.waitFor(() => expect(errors.length).toBeGreaterThanOrEqual(4));
+      c2.close();
+      await new Promise((resolve) => c2.on("close", resolve));
+
+      await vi.waitFor(() => {
+        expect(closedCount).toBe(2);
+        expect(errors.length).toBe(6);
+      });
+
+      // Every thrown error is wrapped in WSError (without infinite recursion)
+      for (const err of errors) {
+        expect(err).toBeInstanceOf(Error);
+        expect((err as Error).name).toBe("WSError");
+      }
+
+      // Listeners were attached before `open`, so disconnect cleaned up all peers
+      const remainingPeers = [...adapter.peers.values()].flatMap((set) => [...set]);
+      expect(remainingPeers).toEqual([]);
+
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("uncaughtException", onUnhandled);
+      process.off("unhandledRejection", onUnhandled);
+      await adapter.close();
+      srv.close();
+    }
+  });
+
+  test("survives open hook errors when no error hook is set or when the error hook itself throws", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (error: unknown) => unhandled.push(error);
+    process.on("uncaughtException", onUnhandled);
+    process.on("unhandledRejection", onUnhandled);
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const adapterWithoutErrorHook = nodeAdapter({
+      hooks: defineHooks({
+        open() {
+          throw new Error("open-without-error-hook");
+        },
+        message(peer, msg) {
+          peer.send(`echo:${msg.text()}`);
+        },
+      }),
+    });
+    const adapterWithThrowingErrorHook = nodeAdapter({
+      hooks: defineHooks({
+        open() {
+          throw new Error("open-triggering-error-hook");
+        },
+        error() {
+          throw new Error("error-hook-boom");
+        },
+      }),
+    });
+
+    const srv1 = createServer((_req, res) => res.end("ok"));
+    srv1.on("upgrade", adapterWithoutErrorHook.handleUpgrade);
+    const port1 = await getRandomPort("localhost");
+    await new Promise<void>((resolve) => srv1.listen(port1, resolve));
+
+    const srv2 = createServer((_req, res) => res.end("ok"));
+    srv2.on("upgrade", adapterWithThrowingErrorHook.handleUpgrade);
+    const port2 = await getRandomPort("localhost");
+    await new Promise<void>((resolve) => srv2.listen(port2, resolve));
+
+    try {
+      const c1 = new WebSocket(`ws://localhost:${port1}/`);
+      await new Promise((resolve) => c1.on("open", resolve));
+      c1.send("alive");
+      const [reply] = await new Promise<[Buffer]>((resolve) =>
+        c1.on("message", (data) => resolve([data as Buffer])),
+      );
+      expect(reply.toString()).toBe("echo:alive");
+      c1.close();
+      await new Promise((resolve) => c1.on("close", resolve));
+
+      const c2 = new WebSocket(`ws://localhost:${port2}/`);
+      await new Promise((resolve) => c2.on("open", resolve));
+      await vi.waitFor(() => expect(consoleError).toHaveBeenCalled());
+      c2.close();
+      await new Promise((resolve) => c2.on("close", resolve));
+
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      consoleError.mockRestore();
+      process.off("uncaughtException", onUnhandled);
+      process.off("unhandledRejection", onUnhandled);
+      await adapterWithoutErrorHook.close();
+      await adapterWithThrowingErrorHook.close();
+      srv1.close();
+      srv2.close();
+    }
+  });
+
+  test("wraps non-Error hook failures such as Symbols without throwing", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (error: unknown) => unhandled.push(error);
+    process.on("uncaughtException", onUnhandled);
+    process.on("unhandledRejection", onUnhandled);
+
+    const errors: unknown[] = [];
+    const unstringifiable = {
+      toString() {
+        throw new Error("cannot stringify");
+      },
+    };
+    const adapter = nodeAdapter({
+      hooks: defineHooks({
+        open(peer) {
+          const search = new URL(peer.request!.url).search;
+          if (search === "?sync-symbol") {
+            throw Symbol("sync-boom");
+          }
+          if (search === "?async-symbol") {
+            return Promise.reject(Symbol("async-boom"));
+          }
+          if (search === "?unstringifiable") {
+            throw unstringifiable;
+          }
+        },
+        error(_peer, error) {
+          errors.push(error);
+        },
+      }),
+    });
+
+    const srv = createServer((_req, res) => res.end("ok"));
+    srv.on("upgrade", adapter.handleUpgrade);
+    const port = await getRandomPort("localhost");
+    await new Promise<void>((resolve) => srv.listen(port, resolve));
+
+    try {
+      const c1 = new WebSocket(`ws://localhost:${port}/?sync-symbol`);
+      await new Promise((resolve) => c1.on("open", resolve));
+      await vi.waitFor(() => expect(errors.length).toBe(1));
+      c1.close();
+      await new Promise((resolve) => c1.on("close", resolve));
+
+      const c2 = new WebSocket(`ws://localhost:${port}/?async-symbol`);
+      await new Promise((resolve) => c2.on("open", resolve));
+      await vi.waitFor(() => expect(errors.length).toBe(2));
+      c2.close();
+      await new Promise((resolve) => c2.on("close", resolve));
+
+      const c3 = new WebSocket(`ws://localhost:${port}/?unstringifiable`);
+      await new Promise((resolve) => c3.on("open", resolve));
+      await vi.waitFor(() => expect(errors.length).toBe(3));
+      c3.close();
+      await new Promise((resolve) => c3.on("close", resolve));
+
+      for (const err of errors) {
+        expect(err).toBeInstanceOf(Error);
+        expect((err as Error).name).toBe("WSError");
+      }
+      for (const symErr of errors.slice(0, 2) as Error[]) {
+        expect(typeof symErr.cause).toBe("symbol");
+        expect(symErr.message).toMatch(/^Symbol\((sync|async)-boom\)$/);
+      }
+      const hostileErr = errors[2] as Error;
+      expect(hostileErr.message).toBe("Unknown error");
+      expect(hostileErr.cause).toBe(unstringifiable);
+
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("uncaughtException", onUnhandled);
+      process.off("unhandledRejection", onUnhandled);
+      await adapter.close();
+      srv.close();
+    }
+  });
+});
