@@ -1011,4 +1011,82 @@ describe("node (hook error handling #228)", () => {
       srv2.close();
     }
   });
+
+  test("wraps non-Error hook failures such as Symbols without throwing", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (error: unknown) => unhandled.push(error);
+    process.on("uncaughtException", onUnhandled);
+    process.on("unhandledRejection", onUnhandled);
+
+    const errors: unknown[] = [];
+    const unstringifiable = {
+      toString() {
+        throw new Error("cannot stringify");
+      },
+    };
+    const adapter = nodeAdapter({
+      hooks: defineHooks({
+        open(peer) {
+          const search = new URL(peer.request!.url).search;
+          if (search === "?sync-symbol") {
+            throw Symbol("sync-boom");
+          }
+          if (search === "?async-symbol") {
+            return Promise.reject(Symbol("async-boom"));
+          }
+          if (search === "?unstringifiable") {
+            throw unstringifiable;
+          }
+        },
+        error(_peer, error) {
+          errors.push(error);
+        },
+      }),
+    });
+
+    const srv = createServer((_req, res) => res.end("ok"));
+    srv.on("upgrade", adapter.handleUpgrade);
+    const port = await getRandomPort("localhost");
+    await new Promise<void>((resolve) => srv.listen(port, resolve));
+
+    try {
+      const c1 = new WebSocket(`ws://localhost:${port}/?sync-symbol`);
+      await new Promise((resolve) => c1.on("open", resolve));
+      await vi.waitFor(() => expect(errors.length).toBe(1));
+      c1.close();
+      await new Promise((resolve) => c1.on("close", resolve));
+
+      const c2 = new WebSocket(`ws://localhost:${port}/?async-symbol`);
+      await new Promise((resolve) => c2.on("open", resolve));
+      await vi.waitFor(() => expect(errors.length).toBe(2));
+      c2.close();
+      await new Promise((resolve) => c2.on("close", resolve));
+
+      const c3 = new WebSocket(`ws://localhost:${port}/?unstringifiable`);
+      await new Promise((resolve) => c3.on("open", resolve));
+      await vi.waitFor(() => expect(errors.length).toBe(3));
+      c3.close();
+      await new Promise((resolve) => c3.on("close", resolve));
+
+      for (const err of errors) {
+        expect(err).toBeInstanceOf(Error);
+        expect((err as Error).name).toBe("WSError");
+      }
+      for (const symErr of errors.slice(0, 2) as Error[]) {
+        expect(typeof symErr.cause).toBe("symbol");
+        expect(symErr.message).toMatch(/^Symbol\((sync|async)-boom\)$/);
+      }
+      const hostileErr = errors[2] as Error;
+      expect(hostileErr.message).toBe("Unknown error");
+      expect(hostileErr.cause).toBe(unstringifiable);
+
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("uncaughtException", onUnhandled);
+      process.off("unhandledRejection", onUnhandled);
+      await adapter.close();
+      srv.close();
+    }
+  });
 });

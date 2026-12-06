@@ -398,9 +398,22 @@ class NodePeer extends Peer<{
     try {
       this._internal.ws.ping(data);
     } catch (error) {
-      dispatchHook(this._internal.hooks, "error", this, new WSError(error));
+      dispatchHook(this._internal.hooks, "error", this, toWSError(error));
     }
   }
+}
+
+function toWSError(error: unknown): WSError {
+  if (error instanceof WSError) {
+    return error;
+  }
+  let message: string;
+  try {
+    message = String(error);
+  } catch {
+    message = "Unknown error";
+  }
+  return new WSError(message, { cause: error });
 }
 
 function logErrorHookFailure(error: unknown): void {
@@ -421,7 +434,7 @@ function dispatchHook<N extends keyof Hooks>(
       logErrorHookFailure(error);
       return;
     }
-    const wsError = error instanceof WSError ? error : new WSError(error);
+    const wsError = toWSError(error);
     try {
       const res = hooks.callHook("error", peer, wsError);
       if (typeof (res as PromiseLike<unknown> | undefined)?.then === "function") {
