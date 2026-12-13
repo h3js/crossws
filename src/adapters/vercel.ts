@@ -27,7 +27,18 @@ export interface VercelAdapter extends Omit<NodeAdapter, "handleUpgrade"> {
   handleNodeUpgrade(req: IncomingMessage, res: ServerResponse): Promise<boolean>;
 }
 
-export interface VercelOptions extends NodeOptions {}
+export interface VercelOptions extends NodeOptions {
+  /**
+   * Trust `X-Forwarded-*` / `:scheme` headers when deriving the upgrade
+   * request's protocol, host and client IP in {@link VercelAdapter.handleNodeUpgrade}.
+   *
+   * Vercel's edge proxy overwrites client-supplied forwarding headers before
+   * forwarding the request, so this defaults to `true`.
+   *
+   * @default true
+   */
+  trustProxy?: boolean | "loopback" | string[];
+}
 
 interface VercelUpgrade {
   req: IncomingMessage;
@@ -79,7 +90,7 @@ const vercelAdapter: Adapter<VercelAdapter, VercelOptions> = (options = {}) => {
       upgrade.req,
       upgrade.socket,
       upgrade.head,
-      new NodeRequest({ req, res }),
+      new NodeRequest({ req, res, trustProxy: options.trustProxy ?? true }),
     );
 
     if (!res.headersSent && !res.writableEnded) {
