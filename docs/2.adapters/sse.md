@@ -62,6 +62,48 @@ async fetch(request) {
 }
 ```
 
+### Authentication in bidirectional mode
+
+In bidirectional mode, the client sends messages in separate `POST` requests that name their target peer with the `x-crossws-id` header. Each of these requests goes through the `upgrade` hook, but a valid peer id is all the adapter checks. If your app authenticates users, record which session opened each peer and make sure that every request writing to that peer comes from the same session:
+
+```ts
+import sseAdapter from "crossws/adapters/sse";
+
+// Session that opened each peer, by peer id
+const peerOwners = new Map<string, string>();
+
+const ws = sseAdapter({
+  bidir: true,
+  hooks: {
+    async upgrade(request) {
+      const session = await getSession(request); // Your own auth, e.g. from a cookie
+      if (!session) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+
+      // A request that sends messages names the peer it writes to
+      const peerId = request.headers.get("x-crossws-id");
+      if (peerId && peerOwners.get(peerId) !== session.id) {
+        return new Response("Forbidden", { status: 403 });
+      }
+
+      return { context: { sessionId: session.id } };
+    },
+    open(peer) {
+      peerOwners.set(peer.id, peer.context.sessionId as string);
+    },
+    message(peer, message) {
+      // Only reached through requests from the session that opened the peer
+    },
+    close(peer) {
+      peerOwners.delete(peer.id);
+    },
+  },
+});
+```
+
+The `WebsocketSSE` client cannot set custom headers on its event stream, so use a cookie-based session: browsers send cookies with same-origin `EventSource` and `fetch` requests.
+
 ### Using with Express or other Node.js frameworks
 
 The SSE adapter's `ws.fetch` is a Web-standard fetch handler: it takes a [`Request`](https://developer.mozilla.org/en-US/docs/Web/API/Request) and returns a [`Response`](https://developer.mozilla.org/en-US/docs/Web/API/Response). Node.js frameworks like [Express](https://expressjs.com/) instead work with the raw Node.js `(req, res)` style, so you need a small bridge to convert between the two.
