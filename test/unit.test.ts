@@ -165,3 +165,21 @@ test("upgrade request uses the server's trustProxy and waitUntil", async () => {
   expect(request?.waitUntil).toBe(server.waitUntil);
   await server.close(true);
 });
+
+test("node adapter routes open hook throws to error hook without crashing", async () => {
+  let caughtError: Error | undefined;
+  const { server, url } = await serveWS({
+    open() {
+      throw new Error("hook-boom");
+    },
+    error(_peer, err) {
+      caughtError = err;
+    },
+  });
+  const client = new WebSocket(url);
+  await new Promise((r) => client.once("open", r));
+  expect(caughtError).toBeDefined();
+  expect(caughtError?.message).toContain("hook-boom");
+  client.close();
+  await server.close(true);
+});

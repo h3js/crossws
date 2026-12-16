@@ -136,7 +136,16 @@ export const _nodeAdapter: Adapter<NodeAdapter, NodeOptions> = (options = {}) =>
       ws.on("ping", markAlive);
       ws.on("message", markAlive);
     }
-    hooks.callHook("open", peer); // ws is already open
+    try {
+      const openResult = hooks.callHook("open", peer); // ws is already open
+      if (openResult && typeof (openResult as Promise<unknown>).catch === "function") {
+        (openResult as Promise<unknown>).catch((error) => {
+          hooks.callHook("error", peer, new WSError(error));
+        });
+      }
+    } catch (error) {
+      hooks.callHook("error", peer, new WSError(error));
+    }
     ws.on("message", (rawData: NodeBuffer | ArrayBuffer | NodeBuffer[], isBinary: boolean) => {
       const buff = Array.isArray(rawData) ? Buffer.concat(rawData) : rawData;
       const data = !isBinary && !(buff instanceof ArrayBuffer) ? buff.toString("utf8") : buff;
