@@ -147,6 +147,18 @@ const cloudflareAdapter: Adapter<CloudflareDurableAdapter, CloudflareOptions> = 
       const details = { code, reason, wasClean };
       await hooks.callHook("close", peer, details);
     },
+    handleDurableError: async (obj, ws, error) => {
+      const peer = CloudflareDurablePeer._restore(
+        obj,
+        ws as CF.WebSocket,
+        undefined,
+        undefined,
+        baseUtils.sync,
+      );
+      const peers = getPeers(globalPeers, peer.namespace);
+      peers.delete(peer);
+      await hooks.callHook("error", peer, new WSError(error));
+    },
     handleDurablePublish: async (_obj, topic, data, opts) => {
       return durablePublish(topic, data, opts);
     },
@@ -364,5 +376,11 @@ export interface CloudflareDurableAdapter extends AdapterInstance {
     code: number,
     reason: string,
     wasClean: boolean,
+  ): Promise<void>;
+
+  handleDurableError(
+    obj: DurableObject,
+    ws: WebSocket | CF.WebSocket | web.WebSocket,
+    error: unknown,
   ): Promise<void>;
 }
