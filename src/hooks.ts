@@ -98,7 +98,8 @@ export class AdapterHookable {
     handled?: boolean;
     perMessageDeflate?: boolean | PerMessageDeflateOptions;
   }> {
-    let namespace = this.options.getNamespace?.(request) ?? new URL(request.url).pathname;
+    let namespace =
+      this.options.getNamespace?.(request) ?? new URL(request.url, "http://localhost").pathname;
 
     const context = request.context || {};
 

@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { getRandomPort } from "get-port-please";
 import { test, expect, vi } from "vitest";
 import WebSocket from "ws";
+import { AdapterHookable } from "../src/hooks.ts";
 import { serve } from "../src/server/node.ts";
 import { toBufferLike } from "../src/utils.ts";
 import type { ServerRequest } from "srvx";
@@ -164,4 +165,21 @@ test("upgrade request uses the server's trustProxy and waitUntil", async () => {
   expect(request?.ip).toBe("203.0.113.7");
   expect(request?.waitUntil).toBe(server.waitUntil);
   await server.close(true);
+});
+
+test("AdapterHookable.upgrade handles path-only request URLs without throwing", async () => {
+  let called = false;
+  const hooks = new AdapterHookable({
+    hooks: {
+      upgrade() {
+        called = true;
+      },
+    },
+  });
+  const res = await hooks.upgrade({
+    url: "/chat?room=1",
+    headers: new Headers(),
+  } as unknown as Request);
+  expect(called).toBe(true);
+  expect(res.namespace).toBe("/chat");
 });
