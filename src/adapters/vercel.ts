@@ -79,7 +79,7 @@ const vercelAdapter: Adapter<VercelAdapter, VercelOptions> = (options = {}) => {
       upgrade.req,
       upgrade.socket,
       upgrade.head,
-      new NodeRequest({ req, res }),
+      new NodeRequest({ req, res, trustProxy: true }),
     );
 
     if (!res.headersSent && !res.writableEnded) {

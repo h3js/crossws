@@ -259,6 +259,43 @@ describe("vercel", () => {
       runtimeWs.closeAll();
     }
   });
+
+  test("handleNodeUpgrade trusts x-forwarded-proto and x-forwarded-host headers", async () => {
+    let seenUrl: string | undefined;
+    const forwardedWs = vercelAdapter({
+      hooks: {
+        upgrade(req) {
+          seenUrl = req.url;
+          return new Response("rejected", { status: 418 });
+        },
+      },
+    });
+    const forwardedServer = createServer();
+    forwardedServer.on("upgrade", async (req, socket, head) => {
+      req.headers["x-forwarded-proto"] = "https";
+      req.headers["x-forwarded-host"] = "app.example.com";
+      const res = new MockServerResponse(req);
+      const previous = installVercelUpgrade({ req, socket, head });
+      try {
+        await forwardedWs.handleNodeUpgrade(req, res as unknown as ServerResponse);
+      } catch (error) {
+        socket.destroy(error as Error);
+      } finally {
+        restoreGlobalRequestContext(previous);
+      }
+    });
+    try {
+      const port = await listen(forwardedServer);
+      const client = await wsConnect(`ws://localhost:${port}/chat?room=1`);
+
+      expect(client.error).toBeDefined();
+      expect(client.inspector.status).toBe(418);
+      expect(seenUrl).toBe("https://app.example.com/chat?room=1");
+    } finally {
+      await closeServer(forwardedServer);
+      forwardedWs.closeAll();
+    }
+  });
 });
 
 function installVercelUpgrade(upgrade: UpgradeTuple): unknown {
