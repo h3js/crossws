@@ -223,6 +223,151 @@ describe("vercel", () => {
     }
   });
 
+  test("handleNodeUpgrade trusts forwarded headers by default", async () => {
+    let upgradeUrl: string | undefined;
+    let upgradeIP: string | undefined;
+    let openUrl: string | undefined;
+    let peerSocketUrl: string | undefined;
+    const runtimeWs = vercelAdapter({
+      hooks: {
+        upgrade(request) {
+          upgradeUrl = request.url;
+          upgradeIP = (request as { ip?: string }).ip;
+        },
+        open(peer) {
+          openUrl = peer.request.url;
+          peerSocketUrl = peer.websocket.url;
+          peer.send("ok");
+        },
+      },
+    });
+    const runtimeServer = createServer();
+
+    runtimeServer.on("upgrade", async (req, socket, head) => {
+      const previous = installVercelUpgrade({ req, socket, head });
+      try {
+        const res = new MockServerResponse(req);
+        await runtimeWs.handleNodeUpgrade(req, res as unknown as ServerResponse);
+      } catch (error) {
+        socket.destroy(error as Error);
+      } finally {
+        restoreGlobalRequestContext(previous);
+      }
+    });
+
+    try {
+      const port = await listen(runtimeServer);
+      const client = await wsConnect(`ws://localhost:${port}/chat?room=1`, {
+        headers: {
+          "x-forwarded-proto": "https",
+          "x-forwarded-host": "app.vercel.app",
+          "x-forwarded-for": "203.0.113.10",
+        },
+      });
+      await client.next();
+      client.ws.close();
+
+      expect(upgradeUrl).toBe("https://app.vercel.app/chat?room=1");
+      expect(openUrl).toBe("https://app.vercel.app/chat?room=1");
+      expect(peerSocketUrl).toBe("wss://app.vercel.app/chat?room=1");
+      expect(upgradeIP).toBe("203.0.113.10");
+    } finally {
+      await closeServer(runtimeServer);
+      runtimeWs.closeAll();
+    }
+  });
+
+  test("handleNodeUpgrade allows disabling or scoping trustProxy via options", async () => {
+    let upgradeUrl: string | undefined;
+    let upgradeIP: string | undefined;
+    let openUrl: string | undefined;
+    const runtimeWs = vercelAdapter({
+      trustProxy: false,
+      hooks: {
+        upgrade(request) {
+          upgradeUrl = request.url;
+          upgradeIP = (request as { ip?: string }).ip;
+        },
+        open(peer) {
+          openUrl = peer.request.url;
+          peer.send("ok");
+        },
+      },
+    });
+    const runtimeServer = createServer();
+
+    runtimeServer.on("upgrade", async (req, socket, head) => {
+      const previous = installVercelUpgrade({ req, socket, head });
+      try {
+        const res = new MockServerResponse(req);
+        await runtimeWs.handleNodeUpgrade(req, res as unknown as ServerResponse);
+      } catch (error) {
+        socket.destroy(error as Error);
+      } finally {
+        restoreGlobalRequestContext(previous);
+      }
+    });
+
+    try {
+      const port = await listen(runtimeServer);
+      const client = await wsConnect(`ws://localhost:${port}/chat?room=1`, {
+        headers: {
+          "x-forwarded-proto": "https",
+          "x-forwarded-host": "app.vercel.app",
+          "x-forwarded-for": "203.0.113.10",
+        },
+      });
+      await client.next();
+      client.ws.close();
+
+      expect(upgradeUrl).toBe(`http://localhost:${port}/chat?room=1`);
+      expect(openUrl).toBe(`http://localhost:${port}/chat?room=1`);
+      expect(upgradeIP).not.toBe("203.0.113.10");
+    } finally {
+      await closeServer(runtimeServer);
+      runtimeWs.closeAll();
+    }
+
+    let loopbackUrl: string | undefined;
+    const loopbackWs = vercelAdapter({
+      trustProxy: "loopback",
+      hooks: {
+        open(peer) {
+          loopbackUrl = peer.request.url;
+          peer.send("ok");
+        },
+      },
+    });
+    const loopbackServer = createServer();
+    loopbackServer.on("upgrade", async (req, socket, head) => {
+      const previous = installVercelUpgrade({ req, socket, head });
+      try {
+        const res = new MockServerResponse(req);
+        await loopbackWs.handleNodeUpgrade(req, res as unknown as ServerResponse);
+      } catch (error) {
+        socket.destroy(error as Error);
+      } finally {
+        restoreGlobalRequestContext(previous);
+      }
+    });
+    try {
+      const port = await listen(loopbackServer);
+      const client = await wsConnect(`ws://localhost:${port}/chat`, {
+        headers: {
+          "x-forwarded-proto": "https",
+          "x-forwarded-host": "loopback.vercel.app",
+        },
+      });
+      await client.next();
+      client.ws.close();
+
+      expect(loopbackUrl).toBe("https://loopback.vercel.app/chat");
+    } finally {
+      await closeServer(loopbackServer);
+      loopbackWs.closeAll();
+    }
+  });
+
   test("passes web request to resolved hooks via handleWebUpgrade", async () => {
     let seenRequest: Request | undefined;
     const runtimeWs = vercelAdapter({
@@ -334,6 +479,10 @@ class MockServerResponse {
   writableEnded = false;
 
   constructor(public req: IncomingMessage) {}
+
+  once(_event: string, _listener: (...args: unknown[]) => void) {
+    return this;
+  }
 
   end(_cb?: () => void) {
     this.writableEnded = true;
