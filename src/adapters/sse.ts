@@ -121,14 +121,7 @@ class SSEPeer extends Peer<{
         this._sseStreamController = controller;
         _internal.hooks.callHook("open", this);
       },
-      cancel: () => {
-        _internal.ws.readyState = 2; /* CLOSING */
-        _internal.peers.delete(this);
-        _internal.peersMap?.delete(this.id);
-        Promise.resolve(this._internal.hooks.callHook("close", this)).finally(() => {
-          _internal.ws.readyState = 3; /* CLOSED */
-        });
-      },
+      cancel: () => this._onClose({}),
     }).pipeThrough(new TextEncoderStream());
   }
 
@@ -151,8 +144,22 @@ class SSEPeer extends Peer<{
     }
   }
 
-  close() {
+  _onClose(details: { code?: number; reason?: string }) {
+    const { ws, peers, peersMap, hooks } = this._internal;
+    ws.readyState = 2; /* CLOSING */
+    peers.delete(this);
+    peersMap?.delete(this.id);
+    Promise.resolve(hooks.callHook("close", this, details)).finally(() => {
+      ws.readyState = 3; /* CLOSED */
+    });
+  }
+
+  close(code?: number, reason?: string) {
+    if (this._internal.ws.readyState! > 1 /* CLOSING or CLOSED */) {
+      return;
+    }
     this._sseStreamController?.close();
+    this._onClose({ code, reason });
   }
 }
 
