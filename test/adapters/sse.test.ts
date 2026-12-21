@@ -23,13 +23,15 @@ test("sse: multi-line messages keep their line breaks", async () => {
   const ws = sseAdapter({
     hooks: {
       open: (peer) => {
-        peer.send("line1\nline2");
+        peer.send("line1\nline2\r\nline3\rline4");
       },
     },
   });
   const res = await ws.fetch(new Request("http://localhost/"));
   const reader = res.body!.getReader();
   const { value } = await reader.read();
-  expect(new TextDecoder().decode(value)).toBe("event: message\ndata: line1\ndata: line2\n\n");
+  expect(new TextDecoder().decode(value)).toBe(
+    "event: message\ndata: line1\ndata: line2\ndata: line3\ndata: line4\n\n",
+  );
   await reader.cancel();
 });

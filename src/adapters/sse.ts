@@ -133,7 +133,7 @@ class SSEPeer extends Peer<{
   }
 
   _sendEvent(event: string, data: string) {
-    const lines = data.split("\n").map((l) => `data: ${l}`);
+    const lines = data.split(/\r\n|\r|\n/).map((l) => `data: ${l}`);
     this._sseStreamController?.enqueue(`event: ${event}\n${lines.join("\n")}\n\n`);
   }
 
