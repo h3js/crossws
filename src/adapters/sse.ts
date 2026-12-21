@@ -66,10 +66,13 @@ const sseAdapter: Adapter<SSEAdapter, SSEOptions> = (opts = {}) => {
           namespace,
           sync: baseUtils.sync,
         });
-        peers.add(peer);
-        if (opts.bidir) {
-          peersMap!.set(peer.id, peer);
-          peer._sendEvent("crossws-id", peer.id);
+        // The `open` hook may have closed the peer already
+        if (ws.readyState === 1 /* OPEN */) {
+          peers.add(peer);
+          if (opts.bidir) {
+            peersMap!.set(peer.id, peer);
+            peer._sendEvent("crossws-id", peer.id);
+          }
         }
       }
 
@@ -146,10 +149,14 @@ class SSEPeer extends Peer<{
 
   _onClose(details: { code?: number; reason?: string }) {
     const { ws, peers, peersMap, hooks } = this._internal;
+    if (ws.readyState! > 1 /* CLOSING or CLOSED */) {
+      return;
+    }
     ws.readyState = 2; /* CLOSING */
     peers.delete(this);
     peersMap?.delete(this.id);
-    Promise.resolve(hooks.callHook("close", this, details)).finally(() => {
+    // A hook that throws synchronously must not stop the cleanup of other peers
+    new Promise((resolve) => resolve(hooks.callHook("close", this, details))).finally(() => {
       ws.readyState = 3; /* CLOSED */
     });
   }

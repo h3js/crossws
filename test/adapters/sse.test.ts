@@ -45,3 +45,31 @@ test("sse: peer.close() removes the peer and calls the close hook", async () => 
   expect(() => second!.publish("chat", "hello")).not.toThrow();
   await vi.waitFor(() => expect(first!.websocket.readyState).toBe(3 /* CLOSED */));
 });
+
+test("sse: close hook runs once when the client cancels with queued messages", async () => {
+  const close = vi.fn();
+  let peer: Peer;
+  const ws = sseAdapter({ hooks: { open: (p) => void (peer = p), close } });
+  const res = await ws.fetch(new Request("http://localhost/"));
+  for (let i = 0; i < 5; i++) {
+    peer!.send("hello");
+  }
+  peer!.close(4000, "bye");
+  await res.body!.cancel();
+  expect(close).toHaveBeenCalledOnce();
+});
+
+test("sse: peer closed in the open hook is not registered", async () => {
+  let peer: Peer;
+  const ws = sseAdapter({
+    bidir: true,
+    hooks: {
+      open: (p) => {
+        peer = p;
+        p.close();
+      },
+    },
+  });
+  await ws.fetch(new Request("http://localhost/"));
+  expect(peer!.peers.size).toBe(0);
+});
